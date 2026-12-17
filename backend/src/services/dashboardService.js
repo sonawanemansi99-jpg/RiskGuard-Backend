@@ -96,11 +96,13 @@ async function getTransactionTrends() {
   }));
 }
 
-// 5. High-risk transactions
+// 5. High-risk transactions (eligible HIGH-risk assessments without existing alerts)
 async function getHighRiskTransactions() {
   const [rows] = await pool.query(`
     SELECT
-      t.id,
+      r.id,
+      r.id AS risk_assessment_id,
+      t.id AS transaction_id,
       t.transaction_ref,
       t.customer_ref,
       t.amount,
@@ -112,10 +114,13 @@ async function getHighRiskTransactions() {
       r.risk_score,
       r.risk_level,
       r.reasons,
-      r.model_version
+      r.model_version,
+      r.assessed_at
     FROM risk_assessments r
-    JOIN transactions t ON t.id = r.transaction_id
-    WHERE UPPER(r.risk_level) = 'HIGH'
+    INNER JOIN transactions t ON t.id = r.transaction_id
+    LEFT JOIN alerts a ON a.risk_assessment_id = r.id
+    WHERE r.risk_level = 'HIGH'
+      AND a.id IS NULL
     ORDER BY r.id DESC
     LIMIT 20
   `);
@@ -326,6 +331,164 @@ async function getDriftStatus() {
   };
 }
 
+function escapeCsvCell(value) {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function formatReasonsForCsv(reasons) {
+  if (!reasons) return "";
+  if (Array.isArray(reasons)) return reasons.join("; ");
+  if (typeof reasons === "string") {
+    try {
+      const parsed = JSON.parse(reasons);
+      if (Array.isArray(parsed)) return parsed.join("; ");
+      return String(parsed);
+    } catch {
+      return reasons;
+    }
+  }
+  return String(reasons);
+}
+
+// 12. Export Telemetry Report CSV
+async function exportTelemetryReport(filters = {}) {
+  const {
+    riskLevel = "",
+    paymentMethod = "",
+    search = "",
+    startDate = "",
+    endDate = "",
+    limit = 1000
+  } = filters;
+
+  const rowLimit = Math.min(5000, Math.max(1, parseInt(limit, 10) || 1000));
+  const conditions = [];
+  const values = [];
+
+  if (search && String(search).trim()) {
+    conditions.push("(t.transaction_ref LIKE ? OR t.customer_ref LIKE ?)");
+    const pattern = `%${String(search).trim()}%`;
+    values.push(pattern, pattern);
+  }
+
+  if (paymentMethod && String(paymentMethod).trim()) {
+    conditions.push("t.payment_method = ?");
+    values.push(String(paymentMethod).trim().toUpperCase());
+  }
+
+  if (riskLevel && String(riskLevel).trim()) {
+    conditions.push("UPPER(r.risk_level) = ?");
+    values.push(String(riskLevel).trim().toUpperCase());
+  }
+
+  if (startDate && String(startDate).trim()) {
+    conditions.push("t.transaction_time >= ?");
+    values.push(String(startDate).trim());
+  }
+
+  if (endDate && String(endDate).trim()) {
+    conditions.push("t.transaction_time <= ?");
+    values.push(String(endDate).trim());
+  }
+
+  const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const [rows] = await pool.query(
+    `
+    SELECT
+      t.transaction_ref,
+      t.customer_ref,
+      t.location,
+      t.amount,
+      t.currency,
+      t.transaction_time,
+      t.device_id,
+      t.payment_method,
+      t.merchant_category,
+      r.id AS risk_assessment_id,
+      r.risk_score,
+      r.risk_level,
+      r.fraud_probability,
+      r.model_version,
+      a.id AS alert_id,
+      a.status AS alert_status,
+      r.reasons
+    FROM transactions t
+    LEFT JOIN risk_assessments r ON r.transaction_id = t.id
+    LEFT JOIN alerts a ON a.risk_assessment_id = r.id
+    ${whereClause}
+    ORDER BY t.id DESC
+    LIMIT ?
+    `,
+    [...values, rowLimit]
+  );
+
+  const headers = [
+    "Transaction Ref",
+    "Customer Ref",
+    "Location",
+    "Amount",
+    "Currency",
+    "Transaction Time",
+    "Device ID",
+    "Payment Method",
+    "Merchant Category",
+    "Risk Assessment ID",
+    "Risk Score",
+    "Risk Level",
+    "Fraud Probability",
+    "Model Version",
+    "Alert ID",
+    "Alert Status",
+    "Risk Reasons"
+  ];
+
+  const lines = [headers.map(escapeCsvCell).join(",")];
+
+  for (const row of rows) {
+    const txnTime =
+      row.transaction_time instanceof Date
+        ? row.transaction_time.toISOString()
+        : row.transaction_time || "";
+
+    const record = [
+      row.transaction_ref,
+      row.customer_ref,
+      row.location,
+      row.amount,
+      row.currency,
+      txnTime,
+      row.device_id,
+      row.payment_method,
+      row.merchant_category,
+      row.risk_assessment_id,
+      row.risk_score,
+      row.risk_level,
+      row.fraud_probability,
+      row.model_version,
+      row.alert_id,
+      row.alert_status,
+      formatReasonsForCsv(row.reasons)
+    ];
+
+    lines.push(record.map(escapeCsvCell).join(","));
+  }
+
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const filename = `riskguard-telemetry-report-${dateStamp}.csv`;
+
+  return {
+    csv: lines.join("\r\n"),
+    filename,
+    rowCount: rows.length
+  };
+}
+
 module.exports = {
   getSummary,
   getRiskDistribution,
@@ -337,5 +500,6 @@ module.exports = {
   getRiskTrends,
   getAlertTrends,
   getModelPerformance,
-  getDriftStatus
+  getDriftStatus,
+  exportTelemetryReport
 };

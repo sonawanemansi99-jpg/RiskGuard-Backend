@@ -23,6 +23,28 @@ function handleDashboardRequest(serviceMethod, message) {
   };
 }
 
+async function exportTelemetryReport(req, res) {
+  try {
+    const { csv, filename } = await dashboardService.exportTelemetryReport(req.query);
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+
+    return res.status(200).send(csv);
+  } catch (error) {
+    console.error("Telemetry report export error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to export telemetry report",
+      error: error.message,
+      code: error.code || null
+    });
+  }
+}
+
 module.exports = {
   getSummary: handleDashboardRequest(
     dashboardService.getSummary,
@@ -77,5 +99,7 @@ module.exports = {
   getDriftStatus: handleDashboardRequest(
     dashboardService.getDriftStatus,
     "Drift status retrieved successfully"
-  )
+  ),
+
+  exportTelemetryReport
 };

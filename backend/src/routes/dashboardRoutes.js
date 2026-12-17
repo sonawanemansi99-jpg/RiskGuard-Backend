@@ -15,5 +15,6 @@ router.get("/risk-trends", controller.getRiskTrends);
 router.get("/alert-trends", controller.getAlertTrends);
 router.get("/model-performance", controller.getModelPerformance);
 router.get("/drift-status", controller.getDriftStatus);
+router.get("/export", controller.exportTelemetryReport);
 
 module.exports = router;
